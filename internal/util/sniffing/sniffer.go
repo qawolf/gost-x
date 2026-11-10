@@ -900,7 +900,10 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp.Body = respBody
 	}
 
-	io.Copy(w, resp.Body)
+	// A stream reset or a dropped connection cuts the body short.
+	if _, err = io.Copy(w, resp.Body); err != nil {
+		err = fmt.Errorf("write response: %w", err)
+	}
 
 	if respBody != nil {
 		ro.HTTP.Response.Body = respBody.Content()
