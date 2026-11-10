@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/go-gost/core/recorder"
 	xlogger "github.com/go-gost/x/logger"
@@ -71,5 +72,58 @@ func TestH2HandlerRecordsBodyCopyError(t *testing.T) {
 				t.Errorf("err = %q, want none", row.Err)
 			}
 		})
+	}
+}
+
+// slowRoundTripper answers with a body that sends one byte every gap, n times.
+type slowRoundTripper struct {
+	n   int
+	gap time.Duration
+}
+
+func (s *slowRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	pr, pw := io.Pipe()
+	go func() {
+		for i := 0; i < s.n; i++ {
+			time.Sleep(s.gap)
+			pw.Write([]byte("x"))
+		}
+		pw.Close()
+	}()
+	header := http.Header{"Content-Type": {"text/event-stream"}}
+	return &http.Response{StatusCode: 200, Header: header, Body: pr, ContentLength: -1}, nil
+}
+
+func TestH2HandlerStreamsBody(t *testing.T) {
+	h := &h2Handler{
+		transport:       &slowRoundTripper{n: 3, gap: 300 * time.Millisecond},
+		recorder:        &captureRecorder{},
+		recorderOptions: &recorder.Options{HTTPBody: true, MaxBodySize: 1024},
+		recorderObject:  &xrecorder.HandlerRecorderObject{},
+		log:             xlogger.Nop(),
+	}
+	srv := httptest.NewUnstartedServer(h)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	start := time.Now()
+	resp, err := srv.Client().Get(srv.URL + "/sse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("proto = %s, want HTTP/2", resp.Proto)
+	}
+	if head := time.Since(start); head > 200*time.Millisecond {
+		t.Errorf("header after %s, want it before the first body byte", head)
+	}
+	buf := make([]byte, 1)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil {
+		t.Fatal(err)
+	}
+	if first := time.Since(start); first > 600*time.Millisecond {
+		t.Errorf("first byte after %s, want it about 300 ms in, not at the body end", first)
 	}
 }

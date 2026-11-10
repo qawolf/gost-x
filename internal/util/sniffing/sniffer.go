@@ -886,6 +886,10 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h.setHeader(w, resp.Header)
 	w.WriteHeader(resp.StatusCode)
+	// The HTTP/2 server holds writes in a 4 KB buffer until it fills or the handler returns.
+	// Flush the header and each body piece, so streamed responses (SSE) reach the client as they come.
+	fw := flushWriter{w}
+	fw.Flush()
 
 	var respBody *xhttp.Body
 	if opts := h.recorderOptions; opts != nil && opts.HTTPBody {
@@ -901,13 +905,30 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A stream reset or a dropped connection cuts the body short.
-	if _, err = io.Copy(w, resp.Body); err != nil {
+	if _, err = io.Copy(fw, resp.Body); err != nil {
 		err = fmt.Errorf("write response: %w", err)
 	}
 
 	if respBody != nil {
 		ro.HTTP.Response.Body = respBody.Content()
 		ro.HTTP.Response.ContentLength = respBody.Length()
+	}
+}
+
+// flushWriter flushes the response after each write.
+type flushWriter struct {
+	w http.ResponseWriter
+}
+
+func (f flushWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	f.Flush()
+	return n, err
+}
+
+func (f flushWriter) Flush() {
+	if fl, ok := f.w.(http.Flusher); ok {
+		fl.Flush()
 	}
 }
 
