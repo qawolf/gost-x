@@ -721,7 +721,8 @@ func (h *Sniffer) terminateTLS(ctx context.Context, network string, conn, cc net
 
 	// cache the tls server handshake record.
 	wb := &bytes.Buffer{}
-	conn = xnet.NewReadWriteConn(conn, io.MultiWriter(wb, conn), conn)
+	capture := &captureWriter{w: conn, buf: wb}
+	conn = xnet.NewReadWriteConn(conn, capture, conn)
 
 	serverConn := tls.Server(conn, &tls.Config{
 		NextProtos: nextProtos,
@@ -761,6 +762,8 @@ func (h *Sniffer) terminateTLS(ctx context.Context, network string, conn, cc net
 		},
 	})
 	err := serverConn.HandshakeContext(ctx)
+	// conn stays in use: without the stop, wb keeps every byte sent to the client until the connection closes.
+	capture.Stop()
 	if record, _ := dissector.ReadRecord(wb); record != nil {
 		wb.Reset()
 		record.WriteTo(wb)
@@ -781,6 +784,24 @@ func (h *Sniffer) terminateTLS(ctx context.Context, network string, conn, cc net
 		WithLog(log),
 	}
 	return h.HandleHTTP(ctx, network, serverConn, opts...)
+}
+
+// captureWriter copies what it writes to w into buf until Stop is called.
+type captureWriter struct {
+	w   io.Writer
+	buf *bytes.Buffer
+}
+
+func (c *captureWriter) Write(p []byte) (int, error) {
+	if c.buf != nil {
+		c.buf.Write(p)
+	}
+	return c.w.Write(p)
+}
+
+// Stop ends the copy and releases the buffer. It must not run at the same time as a Write.
+func (c *captureWriter) Stop() {
+	c.buf = nil
 }
 
 type h2Handler struct {
