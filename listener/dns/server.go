@@ -20,15 +20,37 @@ type Server interface {
 }
 
 type dnsServer struct {
-	server *dns.Server
+	server  *dns.Server
+	started chan struct{}
+	ended   chan struct{}
+}
+
+func newDNSServer(server *dns.Server) *dnsServer {
+	s := &dnsServer{
+		server:  server,
+		started: make(chan struct{}),
+		ended:   make(chan struct{}),
+	}
+	server.NotifyStartedFunc = func() { close(s.started) }
+	return s
 }
 
 func (s *dnsServer) Serve() error {
+	defer close(s.ended)
 	return s.server.ActivateAndServe()
 }
 
+// Shutdown returns when the socket is closed, so a reload can bind the address
+// again. dns.Server alone does not ensure that: it leaves the socket open when
+// Serve has not started yet, and Serve closes the UDP socket on its own.
 func (s *dnsServer) Shutdown() error {
-	return s.server.Shutdown()
+	select {
+	case <-s.started:
+	case <-s.ended:
+	}
+	err := s.server.Shutdown()
+	<-s.ended
+	return err
 }
 
 type dohServer struct {

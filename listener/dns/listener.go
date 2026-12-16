@@ -81,16 +81,14 @@ func (l *dnsListener) Init(md md.Metadata) (err error) {
 
 		ln = limiter_wrapper.WrapListener(l.options.Service, ln, l.options.TrafficLimiter)
 
-		l.server = &dnsServer{
-			server: &dns.Server{
-				Net:          "tcp",
-				Addr:         l.options.Addr,
-				Listener:     ln,
-				Handler:      l,
-				ReadTimeout:  l.md.readTimeout,
-				WriteTimeout: l.md.writeTimeout,
-			},
-		}
+		l.server = newDNSServer(&dns.Server{
+			Net:          "tcp",
+			Addr:         l.options.Addr,
+			Listener:     ln,
+			Handler:      l,
+			ReadTimeout:  l.md.readTimeout,
+			WriteTimeout: l.md.writeTimeout,
+		})
 
 	case "tls":
 		l.addr, err = net.ResolveTCPAddr("tcp", l.options.Addr)
@@ -118,17 +116,15 @@ func (l *dnsListener) Init(md md.Metadata) (err error) {
 
 		ln = limiter_wrapper.WrapListener(l.options.Service, ln, l.options.TrafficLimiter)
 
-		l.server = &dnsServer{
-			server: &dns.Server{
-				Net:          "tcp-tls",
-				Addr:         l.options.Addr,
-				Listener:     ln,
-				Handler:      l,
-				TLSConfig:    l.options.TLSConfig,
-				ReadTimeout:  l.md.readTimeout,
-				WriteTimeout: l.md.writeTimeout,
-			},
-		}
+		l.server = newDNSServer(&dns.Server{
+			Net:          "tcp-tls",
+			Addr:         l.options.Addr,
+			Listener:     ln,
+			Handler:      l,
+			TLSConfig:    l.options.TLSConfig,
+			ReadTimeout:  l.md.readTimeout,
+			WriteTimeout: l.md.writeTimeout,
+		})
 
 	case "https":
 		l.addr, err = net.ResolveTCPAddr("tcp", l.options.Addr)
@@ -199,17 +195,15 @@ func (l *dnsListener) Init(md md.Metadata) (err error) {
 			limiter.NetworkOption(network),
 		)
 
-		l.server = &dnsServer{
-			server: &dns.Server{
-				Net:          "udp",
-				Addr:         l.options.Addr,
-				PacketConn:   pc,
-				Handler:      l,
-				UDPSize:      l.md.readBufferSize,
-				ReadTimeout:  l.md.readTimeout,
-				WriteTimeout: l.md.writeTimeout,
-			},
-		}
+		l.server = newDNSServer(&dns.Server{
+			Net:          "udp",
+			Addr:         l.options.Addr,
+			PacketConn:   pc,
+			Handler:      l,
+			UDPSize:      l.md.readBufferSize,
+			ReadTimeout:  l.md.readTimeout,
+			WriteTimeout: l.md.writeTimeout,
+		})
 	}
 
 	if err != nil {
