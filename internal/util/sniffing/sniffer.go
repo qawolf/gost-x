@@ -284,7 +284,13 @@ func (h *Sniffer) serveH2(ctx context.Context, network string, conn net.Conn, ho
 		transport = upstream
 	}
 
-	(&http2.Server{}).ServeConn(conn, &http2.ServeConnOpts{
+	server := &http2.Server{}
+	if ho.upstreamTLSConn != nil {
+		// Accept no more parallel streams than the upstream allows (100 at Fastly and Akamai): the client keeps
+		// the others, and can send them on a new connection after a GOAWAY. Requests that wait here cannot move.
+		server.MaxConcurrentStreams = 100
+	}
+	server.ServeConn(conn, &http2.ServeConnOpts{
 		Context:          ctx,
 		SawClientPreface: true,
 		Handler: &h2Handler{
