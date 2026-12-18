@@ -151,6 +151,10 @@ func (h *relayHandler) handleConnect(ctx context.Context, conn net.Conn, network
 		}
 	}
 
+	if h.md.sniffingDNS && isUDPNetwork(network) {
+		return h.relayDNS(ctx, conn, cc, ro, log)
+	}
+
 	if h.md.sniffing {
 		if h.md.sniffingTimeout > 0 {
 			conn.SetReadDeadline(time.Now().Add(h.md.sniffingTimeout))

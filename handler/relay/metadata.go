@@ -28,6 +28,7 @@ type metadata struct {
 	sniffingTimeout             time.Duration
 	sniffingWebsocket           bool
 	sniffingWebsocketSampleRate float64
+	sniffingDNS                 bool
 
 	certificate *x509.Certificate
 	privateKey  crypto.PrivateKey
@@ -73,6 +74,7 @@ func (h *relayHandler) parseMetadata(md mdata.Metadata) (err error) {
 	h.md.sniffingTimeout = mdutil.GetDuration(md, "sniffing.timeout")
 	h.md.sniffingWebsocket = mdutil.GetBool(md, "sniffing.websocket")
 	h.md.sniffingWebsocketSampleRate = mdutil.GetFloat(md, "sniffing.websocket.sampleRate")
+	h.md.sniffingDNS = mdutil.GetBool(md, "sniffing.dns")
 
 	certFile := mdutil.GetString(md, "mitm.certFile", "mitm.caCertFile")
 	keyFile := mdutil.GetString(md, "mitm.keyFile", "mitm.caKeyFile")
