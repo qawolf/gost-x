@@ -57,6 +57,8 @@ type HandleOptions struct {
 	service string
 	dial    func(ctx context.Context, network, address string) (net.Conn, error)
 	dialTLS func(ctx context.Context, network, address string, cfg *tls.Config) (net.Conn, error)
+	// upstreamTLSConn is the one upstream connection of a terminated TLS connection.
+	upstreamTLSConn net.Conn
 
 	bypass         bypass.Bypass
 	recorderObject *xrecorder.HandlerRecorderObject
@@ -80,6 +82,12 @@ func WithDial(dial func(ctx context.Context, network, address string) (net.Conn,
 func WithDialTLS(dialTLS func(ctx context.Context, network, address string, cfg *tls.Config) (net.Conn, error)) HandleOption {
 	return func(opts *HandleOptions) {
 		opts.dialTLS = dialTLS
+	}
+}
+
+func withUpstreamTLSConn(conn net.Conn) HandleOption {
+	return func(opts *HandleOptions) {
+		opts.upstreamTLSConn = conn
 	}
 }
 
@@ -263,11 +271,24 @@ func (h *Sniffer) serveH2(ctx context.Context, network string, conn net.Conn, ho
 	}
 	defer tr.CloseIdleConnections()
 
+	var transport http.RoundTripper = tr
+	if ho.upstreamTLSConn != nil {
+		// A terminated TLS connection has exactly one upstream connection: run one HTTP/2 client connection on it,
+		// without the transport's pool, which would dial a second one. Strict: above the server's stream limit a
+		// request waits for a free stream, as in a browser, and a full connection still counts as usable.
+		upstream, err := (&http2.Transport{StrictMaxConcurrentStreams: true}).NewClientConn(ho.upstreamTLSConn)
+		if err != nil {
+			return fmt.Errorf("h2: upstream connection: %w", err)
+		}
+		defer upstream.Close()
+		transport = upstream
+	}
+
 	(&http2.Server{}).ServeConn(conn, &http2.ServeConnOpts{
 		Context:          ctx,
 		SawClientPreface: true,
 		Handler: &h2Handler{
-			transport:       tr,
+			transport:       transport,
 			recorder:        h.Recorder,
 			recorderOptions: h.RecorderOptions,
 			recorderObject:  ro,
@@ -777,9 +798,7 @@ func (h *Sniffer) terminateTLS(ctx context.Context, network string, conn, cc net
 		WithDial(func(ctx context.Context, network, address string) (net.Conn, error) {
 			return clientConn, nil
 		}),
-		WithDialTLS(func(ctx context.Context, network, address string, cfg *tls.Config) (net.Conn, error) {
-			return clientConn, nil
-		}),
+		withUpstreamTLSConn(clientConn),
 		WithRecorderObject(ro),
 		WithLog(log),
 	}
@@ -891,6 +910,11 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Error(err)
+		if upstream, ok := h.transport.(*http2.ClientConn); ok && !upstream.CanTakeNewRequest() {
+			// The server ended the upstream connection (GOAWAY), or it broke. For this header the HTTP/2 server
+			// sends GOAWAY, so the client opens a new connection, with a new upstream connection.
+			w.Header().Set("Connection", "close")
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
