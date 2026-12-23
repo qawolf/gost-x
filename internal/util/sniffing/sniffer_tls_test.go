@@ -1,12 +1,14 @@
 package sniffing
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"io"
 	"math/big"
 	"net"
@@ -85,6 +87,64 @@ func TestTerminateTLSReleasesSentBytes(t *testing.T) {
 	}
 	if ro.TLS == nil || ro.TLS.ServerHello == "" {
 		t.Error("the server handshake record is missing")
+	}
+}
+
+// A request read from a terminated TLS connection without a port in its Host
+// goes to port 443: the record must not name port 80.
+func TestTerminateTLSHTTP1RecordsPort443(t *testing.T) {
+	ca, caKey := newTestCA(t)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "from upstream")
+	}))
+	defer upstream.Close()
+
+	client, server := net.Pipe()
+	defer client.Close()
+	recorder := &captureRecorder{}
+	handlerDone := make(chan struct{})
+	go func() {
+		defer close(handlerDone)
+		defer server.Close()
+		(&Sniffer{Certificate: ca, PrivateKey: caKey, ReadTimeout: 10 * time.Second, Recorder: recorder}).HandleTLS(context.Background(), "tcp", server,
+			WithDial(func(context.Context, string, string) (net.Conn, error) {
+				return net.Dial("tcp", upstream.Listener.Addr().String())
+			}),
+			WithRecorderObject(&xrecorder.HandlerRecorderObject{Host: "example.com"}),
+			WithLog(xlogger.Nop()),
+		)
+	}()
+
+	// No server name: the sniffer then skips the check of the upstream's test certificate.
+	conn := tls.Client(client, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "from upstream" {
+		t.Errorf("body = %q, want %q", body, "from upstream")
+	}
+	client.Close()
+	<-handlerDone
+
+	if len(recorder.rows) == 0 {
+		t.Fatal("no record")
+	}
+	for _, data := range recorder.rows {
+		var row struct {
+			Host string `json:"host"`
+		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.Host != "example.com:443" {
+			t.Errorf("recorded host = %q, want %q", row.Host, "example.com:443")
+		}
 	}
 }
 

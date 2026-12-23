@@ -174,10 +174,16 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 		return h.serveH2(ctx, network, xnet.NewReadWriteConn(br, conn, conn), &ho)
 	}
 
+	// A request read from a terminated TLS connection goes to port 443.
+	defaultPort := "80"
+	isDecryptedTLS := ho.upstreamTLSConn != nil
+	if isDecryptedTLS {
+		defaultPort = "443"
+	}
 	host := req.Host
 	if host != "" {
 		if _, _, err := net.SplitHostPort(host); err != nil {
-			host = net.JoinHostPort(strings.Trim(host, "[]"), "80")
+			host = net.JoinHostPort(strings.Trim(host, "[]"), defaultPort)
 		}
 		ro.Host = host
 
