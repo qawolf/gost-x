@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-gost/core/bypass"
@@ -58,7 +59,9 @@ type HandleOptions struct {
 	dial    func(ctx context.Context, network, address string) (net.Conn, error)
 	dialTLS func(ctx context.Context, network, address string, cfg *tls.Config) (net.Conn, error)
 	// upstreamTLSConn is the one upstream connection of a terminated TLS connection.
-	upstreamTLSConn net.Conn
+	upstreamTLSConn *tls.Conn
+	// upstreamH2 is the HTTP/2 client connection on upstreamTLSConn, when the client negotiated HTTP/2.
+	upstreamH2 *h2Upstream
 
 	bypass         bypass.Bypass
 	recorderObject *xrecorder.HandlerRecorderObject
@@ -85,9 +88,15 @@ func WithDialTLS(dialTLS func(ctx context.Context, network, address string, cfg 
 	}
 }
 
-func withUpstreamTLSConn(conn net.Conn) HandleOption {
+func withUpstreamTLSConn(conn *tls.Conn) HandleOption {
 	return func(opts *HandleOptions) {
 		opts.upstreamTLSConn = conn
+	}
+}
+
+func withUpstreamH2(upstream *h2Upstream) HandleOption {
+	return func(opts *HandleOptions) {
+		opts.upstreamH2 = upstream
 	}
 }
 
@@ -278,26 +287,37 @@ func (h *Sniffer) serveH2(ctx context.Context, network string, conn net.Conn, ho
 	defer tr.CloseIdleConnections()
 
 	var transport http.RoundTripper = tr
+	server := &http2.Server{}
+	httpServer := &http.Server{}
 	if ho.upstreamTLSConn != nil {
 		// A terminated TLS connection has exactly one upstream connection: run one HTTP/2 client connection on it,
-		// without the transport's pool, which would dial a second one. Strict: above the server's stream limit a
-		// request waits for a free stream, as in a browser, and a full connection still counts as usable.
-		upstream, err := (&http2.Transport{StrictMaxConcurrentStreams: true}).NewClientConn(ho.upstreamTLSConn)
-		if err != nil {
-			return fmt.Errorf("h2: upstream connection: %w", err)
+		// without the transport's pool, which would dial a second one.
+		upstream := ho.upstreamH2
+		if upstream == nil {
+			// The client speaks HTTP/2 without having negotiated it.
+			if upstream, err = newH2UpstreamConn(ho.upstreamTLSConn); err != nil {
+				return fmt.Errorf("h2: upstream connection: %w", err)
+			}
+			defer upstream.Close()
 		}
-		defer upstream.Close()
 		transport = upstream
-	}
 
-	server := &http2.Server{}
-	if ho.upstreamTLSConn != nil {
 		// Accept no more parallel streams than the upstream allows (100 at Fastly and Akamai): the client keeps
 		// the others, and can send them on a new connection after a GOAWAY. Requests that wait here cannot move.
 		server.MaxConcurrentStreams = 100
+
+		// When the server ends the upstream connection, send GOAWAY to the client: running requests finish, and the
+		// client opens a new connection, with a new upstream connection, for the next one.
+		if err := http2.ConfigureServer(httpServer, server); err != nil {
+			return fmt.Errorf("h2: server: %w", err)
+		}
+		if !upstream.setOnEnd(func() { httpServer.Shutdown(context.Background()) }) {
+			return nil // ended already: the caller closes the client's connection
+		}
 	}
 	server.ServeConn(conn, &http2.ServeConnOpts{
 		Context:          ctx,
+		BaseConfig:       httpServer,
 		SawClientPreface: true,
 		Handler: &h2Handler{
 			transport:       transport,
@@ -814,7 +834,32 @@ func (h *Sniffer) terminateTLS(ctx context.Context, network string, conn, cc net
 		WithRecorderObject(ro),
 		WithLog(log),
 	}
-	return h.HandleHTTP(ctx, network, serverConn, opts...)
+	if negotiatedProtocol != "h2" {
+		return h.HandleHTTP(ctx, network, serverConn, opts...)
+	}
+
+	// Start HTTP/2 with the server now, not at the client's first byte. A browser opens connections early, and
+	// some servers close a connection that stays silent (www.google.com after 10 seconds).
+	upstream, err := newH2UpstreamConn(clientConn)
+	if err != nil {
+		return fmt.Errorf("h2: upstream connection: %w", err)
+	}
+	defer upstream.Close()
+
+	// Until the client's first byte there is no HTTP/2 connection to end with GOAWAY: close the client's connection.
+	var closedByServer atomic.Bool
+	closeClient := func() {
+		closedByServer.Store(true)
+		serverConn.Close()
+	}
+	if !upstream.setOnEnd(closeClient) {
+		return io.EOF
+	}
+	err = h.HandleHTTP(ctx, network, serverConn, append(opts, withUpstreamH2(upstream))...)
+	if err != nil && closedByServer.Load() {
+		return io.EOF // the row says the same as for a connection that the client closed without a request
+	}
+	return err
 }
 
 // captureWriter copies what it writes to w into buf until Stop is called.
@@ -922,7 +967,7 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Error(err)
-		if upstream, ok := h.transport.(*http2.ClientConn); ok && !upstream.CanTakeNewRequest() {
+		if upstream, ok := h.transport.(*h2Upstream); ok && !upstream.canTakeNewRequest() {
 			// The server ended the upstream connection (GOAWAY), or it broke. For this header the HTTP/2 server
 			// sends GOAWAY, so the client opens a new connection, with a new upstream connection.
 			w.Header().Set("Connection", "close")
