@@ -6,7 +6,6 @@ package comparison
 
 // Faults that break an app.
 const (
-	faultTrailers     = "the trailers of an HTTP/2 answer are dropped, so every gRPC call fails"
 	faultCutAnswer    = "an HTTP/2 answer that breaks in the middle looks complete"
 	faultRefusal      = "an HTTP/2 refusal becomes a 503, so the app cannot retry on the real signal"
 	faultIdleClose    = "the app is not told that the HTTP/1.1 server closed the idle connection"
@@ -35,11 +34,6 @@ type knownDifference struct {
 }
 
 var knownDifferences = map[string]knownDifference{
-	"h2-trailers": {faultTrailers,
-		`s1:"{:status=200 content-type=application/grpc}message END" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
-	"h2-trailers-announced": {faultTrailers,
-		`s1:"{:status=200 content-type=application/grpc}message END" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
-
 	"h2-cut-body": {faultCutAnswer,
 		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200}half END" [closed@2s] THEN nothing [closed@2s]`},
 	"h2-cut-body-length": {faultCutAnswer,
@@ -48,15 +42,15 @@ var knownDifferences = map[string]knownDifference{
 		`s1:"{:status=200}half END" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
 
 	"h2-reset": {faultRefusal,
-		`s1:"{:status=503 content-length=0} END" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
+		`s1:"{:status=503 content-length=0} END-IN-HEADERS" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
 	"h2-refused": {faultRefusal,
-		`s1:"{:status=503 content-length=0} END" [open] THEN s3:"{:status=503 content-length=0} END" [open]`},
+		`s1:"{:status=503 content-length=0} END-IN-HEADERS" [open] THEN s3:"{:status=503 content-length=0} END-IN-HEADERS" [open]`},
 	"h2-needs-h1": {faultRefusal,
-		`s1:"{:status=503 content-length=0} END" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
+		`s1:"{:status=503 content-length=0} END-IN-HEADERS" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
 	"h2-no-answer-close": {faultRefusal,
-		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=503 content-length=0} END" [closed@1s] THEN nothing [closed@1s]`},
+		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=503 content-length=0} END-IN-HEADERS" [closed@1s] THEN nothing [closed@1s]`},
 	"h2-goaway-refuses": {faultRefusal,
-		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=503 content-length=0} END" [closed@1s] THEN nothing [closed@1s]`},
+		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=503 content-length=0} END-IN-HEADERS" [closed@1s] THEN nothing [closed@1s]`},
 
 	"silent-close": {faultIdleClose,
 		`silent: nothing [open] THEN nothing [closed@4s]`},

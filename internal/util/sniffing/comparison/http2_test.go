@@ -333,7 +333,7 @@ func (app *http2App) begin() {
 			case *http2.MetaHeadersFrame:
 				fmt.Fprintf(line, "{%s}", fieldList(f))
 				if f.StreamEnded() {
-					line.WriteString(" END")
+					line.WriteString(" END-IN-HEADERS") // gRPC tells this from an end in a DATA frame
 				}
 			case *http2.DataFrame:
 				line.WriteString(string(f.Data()))

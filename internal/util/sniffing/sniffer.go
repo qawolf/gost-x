@@ -987,11 +987,23 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setHeader(w, resp.Header)
+	announcedTrailers := make(map[string]bool)
+	for name := range resp.Trailer {
+		announcedTrailers[name] = true
+		w.Header().Add("Trailer", strings.ToLower(name))
+	}
+	hasNoBody := resp.ContentLength == 0
+	if _, hasLength := resp.Header["Content-Length"]; hasNoBody && !hasLength {
+		w.Header()["Content-Length"] = nil // or the HTTP/2 server adds "content-length: 0"
+	}
 	w.WriteHeader(resp.StatusCode)
 	// The HTTP/2 server holds writes in a 4 KB buffer until it fills or the handler returns.
 	// Flush the header and each body piece, so streamed responses (SSE) reach the client as they come.
+	// Without a body, do not flush: the header must end the stream itself. A failed gRPC call needs that.
 	fw := flushWriter{w}
-	fw.Flush()
+	if !hasNoBody {
+		fw.Flush()
+	}
 
 	var respBody *xhttp.Body
 	if opts := h.recorderOptions; opts != nil && opts.HTTPBody {
@@ -1009,6 +1021,14 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A stream reset or a dropped connection cuts the body short.
 	if _, err = io.Copy(fw, resp.Body); err != nil {
 		err = fmt.Errorf("write response: %w", err)
+	} else {
+		// The trailers are known only after the body. gRPC sends its status there, without announcing it.
+		for name, values := range resp.Trailer {
+			if !announcedTrailers[name] {
+				name = http.TrailerPrefix + name
+			}
+			w.Header()[name] = values
+		}
 	}
 
 	if respBody != nil {
