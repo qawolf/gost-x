@@ -134,3 +134,47 @@ func TestH2HandlerStreamsBody(t *testing.T) {
 		t.Errorf("first byte after %s, want it about 300 ms in, not at the body end", first)
 	}
 }
+
+// The client sends the rest of its request after the answer has started. The row must have the whole request.
+func TestH2HandlerRecordsRequestBodyAfterTheAnswerStarts(t *testing.T) {
+	bodyReader, bodyWriter := io.Pipe()
+	answerReader, answerWriter := io.Pipe()
+	rec := &captureRecorder{}
+	h := &h2Handler{
+		transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			go func() {
+				io.Copy(io.Discard, req.Body)
+				answerWriter.Close()
+			}()
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: answerReader, ContentLength: -1}, nil
+		}),
+		recorder:        rec,
+		recorderOptions: &recorder.Options{HTTPBody: true, MaxBodySize: 1024},
+		recorderObject:  &xrecorder.HandlerRecorderObject{},
+		log:             xlogger.Nop(),
+	}
+	go func() {
+		bodyWriter.Write([]byte("one "))
+		time.Sleep(50 * time.Millisecond)
+		bodyWriter.Write([]byte("two"))
+		bodyWriter.Close()
+	}()
+	req := httptest.NewRequest("POST", "https://example.com/", bodyReader)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	var row struct {
+		HTTP struct {
+			Request struct{ Body []byte }
+		}
+	}
+	if err := json.Unmarshal(rec.rows[0], &row); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(row.HTTP.Request.Body); got != "one two" {
+		t.Errorf("recorded request body = %q, want %q", got, "one two")
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

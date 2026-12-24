@@ -986,11 +986,14 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp, err := h.transport.RoundTrip(req.WithContext(r.Context()))
 	if reqBody != nil {
-		ro.HTTP.Request.Body = reqBody.Content()
-		ro.HTTP.Request.ContentLength = reqBody.Length()
+		defer func() { // at the end, not after RoundTrip: the client can still send while the answer comes
+			ro.HTTP.Request.Body = reqBody.Content()
+			ro.HTTP.Request.ContentLength = reqBody.Length()
+		}()
 	}
+
+	resp, err := h.transport.RoundTrip(req.WithContext(r.Context()))
 	if err != nil {
 		log.Error(err)
 		if upstream, ok := h.transport.(*h2Upstream); ok && !upstream.canTakeNewRequest() {

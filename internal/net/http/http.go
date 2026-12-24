@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 func GetClientIP(req *http.Request) net.IP {
@@ -27,8 +28,11 @@ func GetClientIP(req *http.Request) net.IP {
 	return net.ParseIP(sip)
 }
 
+// Body keeps the first bytes that pass. Content and Length are safe while another goroutine still reads: a server can
+// answer before the request body ends.
 type Body struct {
 	r          io.ReadCloser
+	mu         sync.Mutex
 	buf        bytes.Buffer
 	length     int64
 	recordSize int
@@ -45,6 +49,9 @@ func NewBody(r io.ReadCloser, maxRecordSize int) *Body {
 
 func (p *Body) Read(b []byte) (n int, err error) {
 	n, err = p.r.Read(b)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.length += int64(n)
 
 	if p.recordSize > 0 {
@@ -64,9 +71,13 @@ func (p *Body) Close() error {
 }
 
 func (p *Body) Content() []byte {
-	return p.buf.Bytes()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return bytes.Clone(p.buf.Bytes())
 }
 
 func (p *Body) Length() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return p.length
 }
