@@ -149,7 +149,7 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 	conn = stats_wrapper.WrapConn(conn, &pStats)
 
 	br := bufio.NewReader(conn)
-	req, err := http.ReadRequest(br)
+	req, err := readRequest(br)
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 	for {
 		pStats.Reset()
 
-		req, err := http.ReadRequest(br)
+		req, err := readRequest(br)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 				return nil

@@ -6,10 +6,9 @@ package comparison
 
 // Faults that break an app.
 const (
-	faultIdleClose   = "the app is not told that the HTTP/1.1 server closed the idle connection"
-	faultSlowAnswer  = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
-	faultHeldAnswer  = "an HTTP/1.1 answer waits until the request body is complete"
-	faultPercentPath = "an HTTP/1.1 path with a bare % closes the connection"
+	faultIdleClose  = "the app is not told that the HTTP/1.1 server closed the idle connection"
+	faultSlowAnswer = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
+	faultHeldAnswer = "an HTTP/1.1 answer waits until the request body is complete"
 )
 
 // Differences that rarely matter.
@@ -51,11 +50,6 @@ var knownDifferences = map[string]knownDifference{
 		`nothing [open] THEN rest "HTTP/1.1 200 OK | content-length: 5 || early" [open]`},
 	"expect-ok": {faultHeldAnswer,
 		`nothing [open] THEN body "HTTP/1.1 100 Continue |  | HTTP/1.1 200 OK | content-length: 8 || got body" [open]`},
-
-	"url-percent-path": {faultPercentPath,
-		`nothing [closed@0s]`},
-	"odd-url": {faultPercentPath,
-		`nothing [closed@0s]`},
 
 	"header-case-order": {minorHeaders,
 		`"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nEtag: \"a\"\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nX-Camelid: 2\r\nX-Lower: 1\r\n\r\nok"`},
