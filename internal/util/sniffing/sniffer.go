@@ -1,7 +1,6 @@
 package sniffing
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto"
@@ -62,6 +61,8 @@ type HandleOptions struct {
 	upstreamTLSConn *tls.Conn
 	// upstreamH2 is the HTTP/2 client connection on upstreamTLSConn, when the client negotiated HTTP/2.
 	upstreamH2 *h2Upstream
+	// upstreamReader reads upstreamTLSConn, when the sniffer has read ahead there.
+	upstreamReader io.Reader
 
 	bypass         bypass.Bypass
 	recorderObject *xrecorder.HandlerRecorderObject
@@ -148,17 +149,20 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 	pStats := xstats.Stats{}
 	conn = stats_wrapper.WrapConn(conn, &pStats)
 
-	br := bufio.NewReader(conn)
-	req, err := readRequest(br)
+	client := newWaitingReader(conn)
+	var upstream *waitingReader
+	if ho.upstreamTLSConn != nil && ho.upstreamH2 == nil {
+		upstream = newWaitingReader(ho.upstreamTLSConn)
+		if !waitForNextRequest(conn, client, upstream) {
+			return io.EOF // the same as for a client that closes without a request
+		}
+	}
+	req, err := readRequest(client.buffered)
 	if err != nil {
 		return err
 	}
 
 	log := ho.log
-	if log.IsLevelEnabled(logger.TraceLevel) {
-		dump, _ := httputil.DumpRequest(req, false)
-		log.Trace(string(dump))
-	}
 
 	ro := ho.recorderObject
 	ro.HTTP = &xrecorder.HTTPRecorderObject{
@@ -180,7 +184,8 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 
 	// http/2
 	if req.Method == "PRI" && len(req.Header) == 0 && req.URL.Path == "*" && req.Proto == "HTTP/2.0" {
-		return h.serveH2(ctx, network, xnet.NewReadWriteConn(br, conn, conn), &ho)
+		ho.upstreamReader = upstream
+		return h.serveH2(ctx, network, xnet.NewReadWriteConn(client, conn, conn), &ho)
 	}
 
 	// A request read from a terminated TLS connection goes to port 443.
@@ -222,29 +227,29 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 	ro.Time = time.Time{}
 
 	// One reader for the whole connection: what it has read ahead belongs to the next answer.
-	upstreamReader := bufio.NewReader(cc)
-	shouldClose, err := h.httpRoundTrip(ctx, xio.NewReadWriteCloser(br, conn, conn), cc, upstreamReader, req, ro, &pStats, log)
-	if err != nil || shouldClose {
-		return err
+	if upstream == nil {
+		upstream = newWaitingReader(cc)
 	}
-
+	connections := &http1Connections{conn: conn, client: client, cc: cc, upstream: upstream, stats: &pStats}
 	for {
-		pStats.Reset()
-
-		req, err := readRequest(br)
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			return err
-		}
-
 		if log.IsLevelEnabled(logger.TraceLevel) {
 			dump, _ := httputil.DumpRequest(req, false)
 			log.Trace(string(dump))
 		}
 
-		if shouldClose, err := h.httpRoundTrip(ctx, xio.NewReadWriteCloser(br, conn, conn), cc, upstreamReader, req, ro, &pStats, log); err != nil || shouldClose {
+		if shouldClose, err := h.httpRoundTrip(ctx, connections, req, ro, log); err != nil || shouldClose {
+			if err == nil && connections.isStillSending {
+				connections.closeWithoutReset()
+			}
+			return err
+		}
+		if !waitForNextRequest(conn, client, upstream) {
+			return nil
+		}
+		if req, err = readRequest(client.buffered); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
 			return err
 		}
 	}
@@ -297,7 +302,7 @@ func (h *Sniffer) serveH2(ctx context.Context, network string, conn net.Conn, ho
 		upstream := ho.upstreamH2
 		if upstream == nil {
 			// The client speaks HTTP/2 without having negotiated it.
-			if upstream, err = newH2UpstreamConn(ho.upstreamTLSConn); err != nil {
+			if upstream, err = newH2UpstreamConn(ho.upstreamTLSConn, ho.upstreamReader); err != nil {
 				return fmt.Errorf("h2: upstream connection: %w", err)
 			}
 			defer upstream.Close()
@@ -334,8 +339,29 @@ func (h *Sniffer) serveH2(ctx context.Context, network string, conn net.Conn, ho
 	return nil
 }
 
-func (h *Sniffer) httpRoundTrip(ctx context.Context, rw io.ReadWriteCloser, cc net.Conn, upstreamReader *bufio.Reader, req *http.Request, ro *xrecorder.HandlerRecorderObject, pStats stats.Stats, log logger.Logger) (close bool, err error) {
-	close = true
+// http1Connections is a client's connection and its server's connection.
+type http1Connections struct {
+	conn     net.Conn
+	client   *waitingReader // reads conn
+	cc       net.Conn
+	upstream *waitingReader // reads cc
+	stats    stats.Stats    // of conn
+
+	// The answer ended the connection before the client had sent its whole request.
+	isStillSending bool
+
+	// The bytes that earlier rows have counted.
+	recordedInput, recordedOutput uint64
+}
+
+// httpRoundTrip sends the request in the background and passes on the answer as it comes: a server can answer before
+// the request body ends.
+func (h *Sniffer) httpRoundTrip(ctx context.Context, c *http1Connections, req *http.Request, ro *xrecorder.HandlerRecorderObject, log logger.Logger) (shouldClose bool, err error) {
+	shouldClose = true
+	sent := make(chan struct{}) // closed when the whole request is sent, or when that failed
+	var sendErr error
+	var inputWhenSent uint64
+	countAllInput := false
 
 	ro2 := &xrecorder.HandlerRecorderObject{}
 	*ro2 = *ro
@@ -347,8 +373,12 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw io.ReadWriteCloser, cc n
 		if err != nil {
 			ro.Err = err.Error()
 		}
-		ro.InputBytes = pStats.Get(stats.KindInputBytes)
-		ro.OutputBytes = pStats.Get(stats.KindOutputBytes)
+		totalInput, totalOutput := c.stats.Get(stats.KindInputBytes), c.stats.Get(stats.KindOutputBytes)
+		if !countAllInput && isClosed(sent) {
+			totalInput = inputWhenSent
+		}
+		ro.InputBytes, ro.OutputBytes = totalInput-c.recordedInput, totalOutput-c.recordedOutput
+		c.recordedInput, c.recordedOutput = totalInput, totalOutput
 		ro.Duration = time.Since(ro.Time)
 		if err := ro.Record(ctx, h.Recorder); err != nil {
 			log.Errorf("record: %v", err)
@@ -382,51 +412,53 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw io.ReadWriteCloser, cc n
 		}
 	}
 
-	var reqBody *xhttp.Body
-	if opts := h.RecorderOptions; opts != nil && opts.HTTPBody {
-		if req.Body != nil {
-			bodySize := opts.MaxBodySize
-			if bodySize <= 0 {
-				bodySize = DefaultBodySize
-			}
-			if bodySize > MaxBodySize {
-				bodySize = MaxBodySize
-			}
-			reqBody = xhttp.NewBody(req.Body, bodySize)
-			req.Body = reqBody
+	if opts := h.RecorderOptions; opts != nil && opts.HTTPBody && req.Body != nil && req.Body != http.NoBody {
+		bodySize := opts.MaxBodySize
+		if bodySize <= 0 {
+			bodySize = DefaultBodySize
 		}
+		if bodySize > MaxBodySize {
+			bodySize = MaxBodySize
+		}
+		reqBody := xhttp.NewBody(req.Body, bodySize)
+		req.Body = reqBody
+		defer func() {
+			ro.HTTP.Request.Body = reqBody.Content()
+			ro.HTTP.Request.ContentLength = reqBody.Length()
+		}()
 	}
 
-	err = req.Write(cc)
+	c.client.watchAfter(func() error {
+		sendErr = writeRequest(c.cc, req, c.client)
+		inputWhenSent = c.stats.Get(stats.KindInputBytes)
+		close(sent)
+		return sendErr
+	}, func() {
+		// The client has gone or has only stopped sending, or the server takes no more. An answer can still come.
+		c.cc.SetReadDeadline(time.Now().Add(halfCloseTimeout))
+	})
 
-	if reqBody != nil {
-		ro.HTTP.Request.Body = reqBody.Content()
-		ro.HTTP.Request.ContentLength = reqBody.Length()
-	}
-
-	if err != nil {
-		return
-	}
-
+	c.upstream.waitUntilReady()
 	var resp *http.Response
 	for {
-		xio.SetReadDeadline(cc, time.Now().Add(h.ReadTimeout))
-		resp, err = http.ReadResponse(upstreamReader, req)
+		resp, err = http.ReadResponse(c.upstream.buffered, req)
 		if err != nil {
 			err = fmt.Errorf("read response: %v", err)
+			if isClosed(sent) && sendErr != nil {
+				err = sendErr
+			}
 			return
 		}
 		isInterim := resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols
 		if !isInterim {
 			break
 		}
-		if err = writeInterimResponse(rw, resp); err != nil {
+		if err = writeInterimResponse(c.conn, resp); err != nil {
 			err = fmt.Errorf("write response: %w", err)
 			return
 		}
 	}
 	defer resp.Body.Close()
-	xio.SetReadDeadline(cc, time.Time{})
 
 	ro.HTTP.StatusCode = resp.StatusCode
 	ro.HTTP.Response.Header = resp.Header
@@ -439,7 +471,8 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw io.ReadWriteCloser, cc n
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		// The server's first message can be in the reader already.
-		h.handleUpgradeResponse(ctx, rw, xnet.NewReadWriteConn(upstreamReader, cc, cc), req, resp, ro, log)
+		countAllInput = true
+		h.handleUpgradeResponse(ctx, xio.NewReadWriteCloser(c.client, c.conn, c.conn), xnet.NewReadWriteConn(c.upstream, c.cc, c.cc), req, resp, ro, log)
 		return
 	}
 
@@ -465,7 +498,7 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw io.ReadWriteCloser, cc n
 		resp.Body = respBody
 	}
 
-	err = resp.Write(rw)
+	err = resp.Write(c.conn)
 
 	if respBody != nil {
 		ro.HTTP.Response.Body = respBody.Content()
@@ -477,7 +510,18 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw io.ReadWriteCloser, cc n
 		return
 	}
 
-	return resp.Close, nil // true too for an answer that ends with the connection
+	if resp.Close { // true too for an answer that ends with the connection
+		c.isStillSending = !isClosed(sent) || sendErr != nil
+		return
+	}
+	if !isClosed(sent) {
+		select {
+		case <-sent: // the client has sent the rest
+		case <-c.upstream.watch(): // the server has ended the connection
+			return
+		}
+	}
+	return sendErr != nil, nil
 }
 
 // writeInterimResponse writes a 1xx answer, such as 100 Continue or 103 Early Hints. The final answer comes after it.
@@ -489,6 +533,15 @@ func writeInterimResponse(w io.Writer, resp *http.Response) error {
 	head.WriteString("\r\n")
 	_, err := w.Write(head.Bytes())
 	return err
+}
+
+func isClosed(channel <-chan struct{}) bool {
+	select {
+	case <-channel:
+		return true
+	default:
+		return false
+	}
 }
 
 func upgradeType(h http.Header) string {
@@ -855,7 +908,7 @@ func (h *Sniffer) terminateTLS(ctx context.Context, network string, conn, cc net
 
 	// Start HTTP/2 with the server now, not at the client's first byte. A browser opens connections early, and
 	// some servers close a connection that stays silent (www.google.com after 10 seconds).
-	upstream, err := newH2UpstreamConn(clientConn)
+	upstream, err := newH2UpstreamConn(clientConn, clientConn)
 	if err != nil {
 		return fmt.Errorf("h2: upstream connection: %w", err)
 	}

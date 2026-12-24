@@ -87,7 +87,7 @@ func serveHTTP1(conn *tls.Conn, raw *connection, testCase string) {
 		time.Sleep(2 * time.Second)
 		return
 	}
-	if testCase == "expect-ok" || testCase == "expect-refused" || testCase == "early-413" || testCase == "answer-before-body-end" {
+	if testCase == "expect-ok" || testCase == "expect-refused" || testCase == "early-413" || testCase == "answer-before-body-end" || testCase == "body-in-parts" {
 		head, err := readHead(reader)
 		if err != nil {
 			return
@@ -107,6 +107,11 @@ func serveHTTP1(conn *tls.Conn, raw *connection, testCase string) {
 			conn.CloseWrite()
 			time.Sleep(500 * time.Millisecond)
 			return
+		case "body-in-parts": // the answer needs only the first part
+			part := make([]byte, 2)
+			io.ReadFull(reader, part)
+			send(respond("200 OK", "got "+string(part)))
+			io.ReadFull(reader, part)
 		case "answer-before-body-end":
 			send("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nearly")
 			readBody(reader, head)
@@ -119,13 +124,22 @@ func serveHTTP1(conn *tls.Conn, raw *connection, testCase string) {
 		return
 	}
 	switch testCase {
-	case "url-percent", "url-pipe", "url-braces", "url-quote", "url-utf8", "echo", "odd-url", "delete-body", "tls-client-cert-asked", "no-user-agent":
+	case "url-percent", "url-pipe", "url-braces", "url-quote", "url-utf8", "echo", "odd-url", "delete-body", "tls-client-cert-asked", "no-user-agent", "post-empty":
 		send(respond("200 OK", head+body))
 	case "idle-close":
 		send(ok2)
 		time.Sleep(2 * time.Second)
 		conn.Close()
 		return
+	case "idle-408":
+		send(ok2)
+		time.Sleep(2 * time.Second)
+		send("HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		conn.Close()
+		return
+	case "app-leaves":
+		time.Sleep(5 * time.Second)
+		send(ok2)
 	case "idle-close-tcp":
 		send(ok2)
 		time.Sleep(2 * time.Second)
@@ -402,7 +416,7 @@ func http1Cases() []testCase {
 			return "silent: " + app.read(4*time.Second) + " THEN " + app.send(get) + app.read(2*time.Second)
 		})
 	}
-	for _, name := range []string{"idle-close", "idle-close-tcp"} {
+	for _, name := range []string{"idle-close", "idle-close-tcp", "idle-408"} {
 		add(name, func(app *http1App, get string) string {
 			first := app.send(get) + app.read(time.Second)
 			return first + " idle: " + app.read(4*time.Second) + " THEN " + app.send(get) + app.read(2*time.Second)
@@ -481,6 +495,20 @@ func http1Cases() []testCase {
 	add("answer-before-body-end", func(app *http1App, get string) string {
 		first := app.send(request("POST", "/", "answer-before-body-end", "Content-Length: 4\r\n", "bo")) + app.read(3*time.Second)
 		return first + " THEN rest " + app.send("dy") + app.read(2*time.Second)
+	})
+	add("post-empty", func(app *http1App, get string) string {
+		return app.send(request("POST", "/", "post-empty", "Content-Length: 0\r\n", "")) + app.read(time.Second)
+	})
+	add("body-in-parts", func(app *http1App, get string) string {
+		first := app.send(request("POST", "/", "body-in-parts", "Content-Length: 4\r\n", "bo")) + app.read(time.Second)
+		return first + " THEN " + app.send("dy") + app.read(time.Second) + " THEN " + app.send(get) + app.read(time.Second)
+	})
+	// Nothing to see for the app: this checks that the sniffer ends too.
+	add("app-leaves", func(app *http1App, get string) string {
+		app.send(get)
+		wait(app.done, time.Second)
+		app.conn.Close()
+		return "left"
 	})
 	add("app-half-close", func(app *http1App, get string) string {
 		app.send(get)

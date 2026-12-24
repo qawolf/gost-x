@@ -2,6 +2,7 @@ package sniffing
 
 import (
 	"crypto/tls"
+	"io"
 	"sync"
 	"sync/atomic"
 
@@ -18,9 +19,10 @@ type h2Upstream struct {
 	onEnd    func()
 }
 
-func newH2UpstreamConn(conn *tls.Conn) (*h2Upstream, error) {
+// newH2UpstreamConn starts HTTP/2 on conn. The reader reads conn, and can have read ahead.
+func newH2UpstreamConn(conn *tls.Conn, reader io.Reader) (*h2Upstream, error) {
 	upstream := &h2Upstream{}
-	watched := &watchedConn{Conn: conn, upstream: upstream}
+	watched := &watchedConn{Conn: conn, reader: reader, upstream: upstream}
 	// Strict: above the server's stream limit a request waits for a free stream, as in a browser, and a full
 	// connection still counts as usable.
 	clientConn, err := (&http2.Transport{StrictMaxConcurrentStreams: true}).NewClientConn(watched)
@@ -70,6 +72,7 @@ func isEnding(clientConn *http2.ClientConn) bool {
 // watchedConn tells the h2Upstream when the server ends the connection. http2.ClientConn has no callback for it.
 type watchedConn struct {
 	*tls.Conn
+	reader     io.Reader
 	upstream   *h2Upstream
 	clientConn atomic.Pointer[http2.ClientConn]
 }
@@ -79,7 +82,7 @@ func (c *watchedConn) Read(p []byte) (int, error) {
 	if clientConn := c.clientConn.Load(); clientConn != nil && isEnding(clientConn) {
 		c.upstream.end()
 	}
-	n, err := c.Conn.Read(p)
+	n, err := c.reader.Read(p)
 	if err != nil {
 		c.upstream.end()
 	}

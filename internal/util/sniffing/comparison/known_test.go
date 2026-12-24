@@ -5,11 +5,7 @@ package comparison
 // Each reason names one fault or one harmless difference. A fix removes its cases from knownDifferences.
 
 // Faults that break an app.
-const (
-	faultIdleClose  = "the app is not told that the HTTP/1.1 server closed the idle connection"
-	faultSlowAnswer = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
-	faultHeldAnswer = "an HTTP/1.1 answer waits until the request body is complete"
-)
+const ()
 
 // Differences that rarely matter.
 const (
@@ -28,29 +24,6 @@ type knownDifference struct {
 }
 
 var knownDifferences = map[string]knownDifference{
-	"silent-close": {faultIdleClose,
-		`silent: nothing [open] THEN nothing [closed@4s]`},
-	"silent-close-tcp": {faultIdleClose,
-		`silent: nothing [open] THEN nothing [closed@4s]`},
-	"idle-close": {faultIdleClose,
-		`"HTTP/1.1 200 OK | content-length: 2 || ok" [open] idle: nothing [open] THEN nothing [closed@5s]`},
-	"idle-close-tcp": {faultIdleClose,
-		`"HTTP/1.1 200 OK | content-length: 2 || ok" [open] idle: nothing [open] THEN nothing [closed@5s]`},
-	"chunked-stream": {faultIdleClose,
-		`"HTTP/1.1 200 OK | content-type: text/event-stream | transfer-encoding: chunked || 4\r\ntick\r\n" [open] "4\r\ntick\r\n4\r\ntick\r\n0\r\n\r\n" [open] nothing [open] nothing [open] `},
-
-	"slow-answer": {faultSlowAnswer,
-		`nothing [closed@120s]`},
-
-	"expect-refused": {faultHeldAnswer,
-		`nothing [open] THEN body "HTTP/1.1 417 Expectation Failed | connection: close | content-length: 0 || " [closed@3s]`},
-	"early-413": {faultHeldAnswer,
-		`nothing [closed@2s]`},
-	"answer-before-body-end": {faultHeldAnswer,
-		`nothing [open] THEN rest "HTTP/1.1 200 OK | content-length: 5 || early" [open]`},
-	"expect-ok": {faultHeldAnswer,
-		`nothing [open] THEN body "HTTP/1.1 100 Continue |  | HTTP/1.1 200 OK | content-length: 8 || got body" [open]`},
-
 	"header-case-order": {minorHeaders,
 		`"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nEtag: \"a\"\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nX-Camelid: 2\r\nX-Lower: 1\r\n\r\nok"`},
 	"echo": {minorHeaders,
@@ -89,6 +62,8 @@ var knownDifferences = map[string]knownDifference{
 		`"HTTP/1.1 200 OK | connection: close | content-length: 2 || ok" [closed@0s] THEN nothing [closed@0s]`},
 	"h2-goaway-running": {minorCloseTime,
 		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200}late END" [closed@3s] THEN nothing [closed@3s]`},
+	"expect-refused": {minorCloseTime,
+		`"HTTP/1.1 417 Expectation Failed | connection: close | content-length: 0 || " [closed@0s] THEN body nothing [closed@0s]`},
 
 	"h2-idle-close": {minorGoaway,
 		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200 content-length=2}ok END" [closed@3s] THEN nothing [closed@3s]`},
