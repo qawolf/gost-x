@@ -10,7 +10,6 @@ const (
 	faultSlowAnswer  = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
 	faultHeldAnswer  = "an HTTP/1.1 answer waits until the request body is complete"
 	faultPercentPath = "an HTTP/1.1 path with a bare % closes the connection"
-	faultHeldFrame   = "a WebSocket frame waits until it is complete"
 )
 
 // Differences that rarely matter.
@@ -57,9 +56,6 @@ var knownDifferences = map[string]knownDifference{
 		`nothing [closed@0s]`},
 	"odd-url": {faultPercentPath,
 		`nothing [closed@0s]`},
-
-	"websocket-slow-frame": {faultHeldFrame,
-		`"HTTP/1.1 101 Switching Protocols | connection: Upgrade | upgrade: websocket || " [open] THEN "\x81\nhelloworld" [closed@5s]`},
 
 	"header-case-order": {minorHeaders,
 		`"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nEtag: \"a\"\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nX-Camelid: 2\r\nX-Lower: 1\r\n\r\nok"`},

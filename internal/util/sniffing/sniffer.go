@@ -529,18 +529,14 @@ func (h *Sniffer) sniffingWebsocketFrame(ctx context.Context, rw, cc io.ReadWrit
 		sampleRate = math.MaxFloat64
 	}
 
-	go func() {
-		ro2 := &xrecorder.HandlerRecorderObject{}
-		*ro2 = *ro
-		ro := ro2
-
+	go func(ro xrecorder.HandlerRecorderObject) {
 		limiter := rate.NewLimiter(rate.Limit(sampleRate), int(sampleRate))
 
 		buf := &bytes.Buffer{}
 		for {
 			start := time.Now()
 
-			if err := h.copyWebsocketFrame(cc, rw, buf, "client", ro); err != nil {
+			if err := h.copyWebsocketFrame(cc, rw, buf, "client", &ro); err != nil {
 				errc <- err
 				return
 			}
@@ -553,20 +549,16 @@ func (h *Sniffer) sniffingWebsocketFrame(ctx context.Context, rw, cc io.ReadWrit
 				}
 			}
 		}
-	}()
+	}(*ro)
 
-	go func() {
-		ro2 := &xrecorder.HandlerRecorderObject{}
-		*ro2 = *ro
-		ro := ro2
-
+	go func(ro xrecorder.HandlerRecorderObject) {
 		limiter := rate.NewLimiter(rate.Limit(sampleRate), int(sampleRate))
 
 		buf := &bytes.Buffer{}
 		for {
 			start := time.Now()
 
-			if err := h.copyWebsocketFrame(rw, cc, buf, "server", ro); err != nil {
+			if err := h.copyWebsocketFrame(rw, cc, buf, "server", &ro); err != nil {
 				errc <- err
 				return
 			}
@@ -579,7 +571,7 @@ func (h *Sniffer) sniffingWebsocketFrame(ctx context.Context, rw, cc io.ReadWrit
 				}
 			}
 		}
-	}()
+	}(*ro)
 
 	<-errc
 	return nil
@@ -612,12 +604,16 @@ func (h *Sniffer) copyWebsocketFrame(w io.Writer, r io.Reader, buf *bytes.Buffer
 		}
 
 		buf.Reset()
-		if _, err := io.Copy(buf, io.LimitReader(fr.Data, int64(bodySize))); err != nil {
-			return err
-		}
-		ws.Payload = buf.Bytes()
+		// Record what passes, and do not wait for the whole frame: a large or slow message must reach the other side
+		// as it comes.
+		fr.Data = io.TeeReader(fr.Data, &limitedWriter{buf, bodySize})
 	}
 
+	if _, err := fr.WriteTo(w); err != nil {
+		return err
+	}
+
+	ws.Payload = buf.Bytes()
 	ro.Websocket = ws
 	length := uint64(fr.Header.Length()) + uint64(fr.Header.PayloadLength)
 	if from == "client" {
@@ -628,12 +624,19 @@ func (h *Sniffer) copyWebsocketFrame(w io.Writer, r io.Reader, buf *bytes.Buffer
 		ro.OutputBytes = length
 	}
 
-	fr.Data = io.MultiReader(bytes.NewReader(buf.Bytes()), fr.Data)
-	if _, err := fr.WriteTo(w); err != nil {
-		return err
-	}
-
 	return nil
+}
+
+// limitedWriter keeps the first bytes in buf, and accepts the rest.
+type limitedWriter struct {
+	buf  *bytes.Buffer
+	left int
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	n, _ := w.buf.Write(p[:min(len(p), w.left)])
+	w.left -= n
+	return len(p), nil
 }
 
 func (h *Sniffer) HandleTLS(ctx context.Context, network string, conn net.Conn, opts ...HandleOption) error {
