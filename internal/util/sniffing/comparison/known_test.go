@@ -7,7 +7,6 @@ package comparison
 // Faults that break an app.
 const (
 	faultIdleClose    = "the app is not told that the HTTP/1.1 server closed the idle connection"
-	faultChunkedClose = "the connection closes after each HTTP/1.1 chunked answer"
 	faultSlowAnswer   = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
 	faultHeldAnswer   = "an HTTP/1.1 answer waits until the request body is complete"
 	faultFirstMessage = "a WebSocket message in the same TLS record as the 101 is lost"
@@ -41,13 +40,8 @@ var knownDifferences = map[string]knownDifference{
 		`"HTTP/1.1 200 OK | content-length: 2 || ok" [open] idle: nothing [open] THEN nothing [closed@5s]`},
 	"idle-close-tcp": {faultIdleClose,
 		`"HTTP/1.1 200 OK | content-length: 2 || ok" [open] idle: nothing [open] THEN nothing [closed@5s]`},
-
-	"chunked": {faultChunkedClose,
-		`"HTTP/1.1 200 OK | transfer-encoding: chunked || 5\r\nhello\r\n0\r\n\r\n" [closed@0s] THEN nothing [closed@0s]`},
-	"chunked-trailer": {faultChunkedClose,
-		`"HTTP/1.1 200 OK | trailer: X-Sum | transfer-encoding: chunked || 5\r\nhello\r\n0\r\nX-Sum: abc\r\n\r\n" [closed@0s] THEN nothing [closed@0s]`},
-	"chunked-stream": {faultChunkedClose,
-		`"HTTP/1.1 200 OK | content-type: text/event-stream | transfer-encoding: chunked || 4\r\ntick\r\n" [open] "4\r\ntick\r\n4\r\ntick\r\n0\r\n\r\n" [closed@3s] nothing [closed@3s] nothing [closed@3s] `},
+	"chunked-stream": {faultIdleClose,
+		`"HTTP/1.1 200 OK | content-type: text/event-stream | transfer-encoding: chunked || 4\r\ntick\r\n" [open] "4\r\ntick\r\n4\r\ntick\r\n0\r\n\r\n" [open] nothing [open] nothing [open] `},
 
 	"slow-answer": {faultSlowAnswer,
 		`nothing [closed@120s]`},
