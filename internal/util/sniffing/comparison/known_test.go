@@ -6,7 +6,6 @@ package comparison
 
 // Faults that break an app.
 const (
-	faultRefusal      = "an HTTP/2 refusal becomes a 503, so the app cannot retry on the real signal"
 	faultIdleClose    = "the app is not told that the HTTP/1.1 server closed the idle connection"
 	faultChunkedClose = "the connection closes after each HTTP/1.1 chunked answer"
 	faultSlowAnswer   = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
@@ -23,7 +22,7 @@ const (
 	minorBrokenAnswer     = "a broken HTTP/1.1 answer is repaired or refused"
 	minorCloseTime        = "the gateway closes earlier than the server, after the announced end"
 	minorGoaway           = "the gateway announces the end of the HTTP/2 connection with GOAWAY"
-	minorBrokenConnection = "a connection that breaks shows as a reset of the request and a GOAWAY"
+	minorBrokenConnection = "a connection that ends early shows as a reset of the request and a GOAWAY"
 	minorEarlyHints       = "an HTTP/2 103 is dropped"
 	minorGzip             = "the gateway asks for gzip and unpacks the answer when the app did not ask"
 )
@@ -34,17 +33,6 @@ type knownDifference struct {
 }
 
 var knownDifferences = map[string]knownDifference{
-	"h2-reset": {faultRefusal,
-		`s1:"{:status=503 content-length=0} END-IN-HEADERS" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
-	"h2-refused": {faultRefusal,
-		`s1:"{:status=503 content-length=0} END-IN-HEADERS" [open] THEN s3:"{:status=503 content-length=0} END-IN-HEADERS" [open]`},
-	"h2-needs-h1": {faultRefusal,
-		`s1:"{:status=503 content-length=0} END-IN-HEADERS" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
-	"h2-no-answer-close": {faultRefusal,
-		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=503 content-length=0} END-IN-HEADERS" [closed@1s] THEN nothing [closed@1s]`},
-	"h2-goaway-refuses": {faultRefusal,
-		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=503 content-length=0} END-IN-HEADERS" [closed@1s] THEN nothing [closed@1s]`},
-
 	"silent-close": {faultIdleClose,
 		`silent: nothing [open] THEN nothing [closed@4s]`},
 	"silent-close-tcp": {faultIdleClose,
@@ -143,4 +131,8 @@ var knownDifferences = map[string]knownDifference{
 		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200}half RST(INTERNAL_ERROR)" [closed@2s] THEN nothing [closed@2s]`},
 	"h2-cut-body-length": {minorBrokenConnection,
 		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200 content-length=1000}half RST(INTERNAL_ERROR)" [closed@2s] THEN nothing [closed@2s]`},
+	"h2-no-answer-close": {minorBrokenConnection,
+		`s0:" GOAWAY(NO_ERROR)" s1:" RST(INTERNAL_ERROR)" [closed@1s] THEN nothing [closed@1s]`},
+	"h2-goaway-refuses": {minorBrokenConnection,
+		`s0:" GOAWAY(NO_ERROR)" s1:" RST(REFUSED_STREAM)" [closed@1s] THEN nothing [closed@1s]`},
 }

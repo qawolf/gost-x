@@ -315,12 +315,14 @@ func (h *Sniffer) serveH2(ctx context.Context, network string, conn net.Conn, ho
 			return nil // ended already: the caller closes the client's connection
 		}
 	}
-	server.ServeConn(conn, &http2.ServeConnOpts{
+	clientConn := newResetCodeConn(conn)
+	server.ServeConn(clientConn, &http2.ServeConnOpts{
 		Context:          ctx,
 		BaseConfig:       httpServer,
 		SawClientPreface: true,
 		Handler: &h2Handler{
 			transport:       transport,
+			clientConn:      clientConn,
 			recorder:        h.Recorder,
 			recorderOptions: h.RecorderOptions,
 			recorderObject:  ro,
@@ -886,6 +888,17 @@ type h2Handler struct {
 	recorderOptions *recorder.Options
 	recorderObject  *xrecorder.HandlerRecorderObject
 	log             logger.Logger
+	clientConn      *resetCodeConn
+}
+
+// resetStream ends the client's stream the way the server ended its own. It does not return.
+func (h *h2Handler) resetStream(w http.ResponseWriter, err error) {
+	if h.clientConn != nil {
+		if stream := streamID(w); stream != 0 {
+			h.clientConn.setCode(stream, resetCodeFor(err))
+		}
+	}
+	panic(http.ErrAbortHandler)
 }
 
 func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -968,11 +981,11 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Error(err)
 		if upstream, ok := h.transport.(*h2Upstream); ok && !upstream.canTakeNewRequest() {
-			// The server ended the upstream connection (GOAWAY), or it broke. For this header the HTTP/2 server
-			// sends GOAWAY, so the client opens a new connection, with a new upstream connection.
-			w.Header().Set("Connection", "close")
+			// The server ended the upstream connection (GOAWAY), or it broke: send the client a GOAWAY now, so that
+			// it opens a new connection, with a new upstream connection, for its next request.
+			upstream.end()
 		}
-		w.WriteHeader(http.StatusServiceUnavailable)
+		h.resetStream(w, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -1037,8 +1050,8 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		// Reset the client's stream. A normal return would end it as a complete answer.
-		panic(http.ErrAbortHandler)
+		// A normal return would end the stream as a complete answer.
+		h.resetStream(w, err)
 	}
 }
 
