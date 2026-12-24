@@ -6,13 +6,11 @@ package comparison
 
 // Faults that break an app.
 const (
-	faultIdleClose    = "the app is not told that the HTTP/1.1 server closed the idle connection"
-	faultSlowAnswer   = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
-	faultHeldAnswer   = "an HTTP/1.1 answer waits until the request body is complete"
-	faultFirstMessage = "a WebSocket message in the same TLS record as the 101 is lost"
-	faultEarlyHints   = "after an HTTP/1.1 103, each request gets the answer of the one before"
-	faultPercentPath  = "an HTTP/1.1 path with a bare % closes the connection"
-	faultHeldFrame    = "a WebSocket frame waits until it is complete"
+	faultIdleClose   = "the app is not told that the HTTP/1.1 server closed the idle connection"
+	faultSlowAnswer  = "an HTTP/1.1 answer that takes longer than ReadTimeout is lost"
+	faultHeldAnswer  = "an HTTP/1.1 answer waits until the request body is complete"
+	faultPercentPath = "an HTTP/1.1 path with a bare % closes the connection"
+	faultHeldFrame   = "a WebSocket frame waits until it is complete"
 )
 
 // Differences that rarely matter.
@@ -46,24 +44,14 @@ var knownDifferences = map[string]knownDifference{
 	"slow-answer": {faultSlowAnswer,
 		`nothing [closed@120s]`},
 
-	"expect-ok": {faultHeldAnswer,
-		`nothing [open] THEN body "HTTP/1.1 100 Continue | content-length: 0 || HTTP/1.1 200 OK | content-length: 8 || got body" [open]`},
 	"expect-refused": {faultHeldAnswer,
 		`nothing [open] THEN body "HTTP/1.1 417 Expectation Failed | connection: close | content-length: 0 || " [closed@3s]`},
 	"early-413": {faultHeldAnswer,
 		`nothing [closed@2s]`},
 	"answer-before-body-end": {faultHeldAnswer,
 		`nothing [open] THEN rest "HTTP/1.1 200 OK | content-length: 5 || early" [open]`},
-
-	"upgrade-first-message": {faultFirstMessage,
-		`"HTTP/1.1 101 Switching Protocols | connection: Upgrade | upgrade: websocket || " [open] THEN nothing [closed@3s]`},
-
-	"early-hints-together": {faultEarlyHints,
-		`"HTTP/1.1 103 Early Hints | link: </a.css>; rel=preload || " [open] THEN "HTTP/1.1 200 OK | content-length: 2 || ok" [open]`},
-	"early-hints-apart": {faultEarlyHints,
-		`"HTTP/1.1 103 Early Hints | link: </a.css>; rel=preload || " [open] THEN "HTTP/1.1 200 OK | content-length: 2 || ok" [open]`},
-	"early-hints-order": {faultEarlyHints,
-		`"HTTP/1.1 103 Early Hints\r\n\r\n" [open] THEN "HTTP/1.1 200 OK | content-length: 16 || answer to /first" [open]`},
+	"expect-ok": {faultHeldAnswer,
+		`nothing [open] THEN body "HTTP/1.1 100 Continue |  | HTTP/1.1 200 OK | content-length: 8 || got body" [open]`},
 
 	"url-percent-path": {faultPercentPath,
 		`nothing [closed@0s]`},

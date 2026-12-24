@@ -221,7 +221,9 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 	ro.DstAddr = cc.RemoteAddr().String()
 	ro.Time = time.Time{}
 
-	shouldClose, err := h.httpRoundTrip(ctx, xio.NewReadWriteCloser(br, conn, conn), cc, req, ro, &pStats, log)
+	// One reader for the whole connection: what it has read ahead belongs to the next answer.
+	upstreamReader := bufio.NewReader(cc)
+	shouldClose, err := h.httpRoundTrip(ctx, xio.NewReadWriteCloser(br, conn, conn), cc, upstreamReader, req, ro, &pStats, log)
 	if err != nil || shouldClose {
 		return err
 	}
@@ -242,7 +244,7 @@ func (h *Sniffer) HandleHTTP(ctx context.Context, network string, conn net.Conn,
 			log.Trace(string(dump))
 		}
 
-		if shouldClose, err := h.httpRoundTrip(ctx, xio.NewReadWriteCloser(br, conn, conn), cc, req, ro, &pStats, log); err != nil || shouldClose {
+		if shouldClose, err := h.httpRoundTrip(ctx, xio.NewReadWriteCloser(br, conn, conn), cc, upstreamReader, req, ro, &pStats, log); err != nil || shouldClose {
 			return err
 		}
 	}
@@ -332,7 +334,7 @@ func (h *Sniffer) serveH2(ctx context.Context, network string, conn net.Conn, ho
 	return nil
 }
 
-func (h *Sniffer) httpRoundTrip(ctx context.Context, rw, cc io.ReadWriteCloser, req *http.Request, ro *xrecorder.HandlerRecorderObject, pStats stats.Stats, log logger.Logger) (close bool, err error) {
+func (h *Sniffer) httpRoundTrip(ctx context.Context, rw io.ReadWriteCloser, cc net.Conn, upstreamReader *bufio.Reader, req *http.Request, ro *xrecorder.HandlerRecorderObject, pStats stats.Stats, log logger.Logger) (close bool, err error) {
 	close = true
 
 	ro2 := &xrecorder.HandlerRecorderObject{}
@@ -406,22 +408,22 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw, cc io.ReadWriteCloser, 
 		return
 	}
 
-	br := bufio.NewReader(cc)
 	var resp *http.Response
 	for {
 		xio.SetReadDeadline(cc, time.Now().Add(h.ReadTimeout))
-		resp, err = http.ReadResponse(br, req)
+		resp, err = http.ReadResponse(upstreamReader, req)
 		if err != nil {
 			err = fmt.Errorf("read response: %v", err)
 			return
 		}
-		if resp.StatusCode == http.StatusContinue {
-			resp.Write(rw)
-			resp.Body.Close()
-			continue
+		isInterim := resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols
+		if !isInterim {
+			break
 		}
-
-		break
+		if err = writeInterimResponse(rw, resp); err != nil {
+			err = fmt.Errorf("write response: %w", err)
+			return
+		}
 	}
 	defer resp.Body.Close()
 	xio.SetReadDeadline(cc, time.Time{})
@@ -436,7 +438,8 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw, cc io.ReadWriteCloser, 
 	}
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		h.handleUpgradeResponse(ctx, rw, cc, req, resp, ro, log)
+		// The server's first message can be in the reader already.
+		h.handleUpgradeResponse(ctx, rw, xnet.NewReadWriteConn(upstreamReader, cc, cc), req, resp, ro, log)
 		return
 	}
 
@@ -475,6 +478,17 @@ func (h *Sniffer) httpRoundTrip(ctx context.Context, rw, cc io.ReadWriteCloser, 
 	}
 
 	return resp.Close, nil // true too for an answer that ends with the connection
+}
+
+// writeInterimResponse writes a 1xx answer, such as 100 Continue or 103 Early Hints. The final answer comes after it.
+// Response.Write is not for these: it adds a Content-Length.
+func writeInterimResponse(w io.Writer, resp *http.Response) error {
+	var head bytes.Buffer
+	fmt.Fprintf(&head, "%s %s\r\n", resp.Proto, resp.Status)
+	resp.Header.Write(&head)
+	head.WriteString("\r\n")
+	_, err := w.Write(head.Bytes())
+	return err
 }
 
 func upgradeType(h http.Header) string {
