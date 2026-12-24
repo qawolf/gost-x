@@ -6,7 +6,6 @@ package comparison
 
 // Faults that break an app.
 const (
-	faultCutAnswer    = "an HTTP/2 answer that breaks in the middle looks complete"
 	faultRefusal      = "an HTTP/2 refusal becomes a 503, so the app cannot retry on the real signal"
 	faultIdleClose    = "the app is not told that the HTTP/1.1 server closed the idle connection"
 	faultChunkedClose = "the connection closes after each HTTP/1.1 chunked answer"
@@ -20,12 +19,13 @@ const (
 
 // Differences that rarely matter.
 const (
-	minorHeaders      = "header names, their order, or added headers"
-	minorBrokenAnswer = "a broken HTTP/1.1 answer is repaired or refused"
-	minorCloseTime    = "the gateway closes earlier than the server, after the announced end"
-	minorGoaway       = "the gateway announces the end of the HTTP/2 connection with GOAWAY"
-	minorEarlyHints   = "an HTTP/2 103 is dropped"
-	minorGzip         = "the gateway asks for gzip and unpacks the answer when the app did not ask"
+	minorHeaders          = "header names, their order, or added headers"
+	minorBrokenAnswer     = "a broken HTTP/1.1 answer is repaired or refused"
+	minorCloseTime        = "the gateway closes earlier than the server, after the announced end"
+	minorGoaway           = "the gateway announces the end of the HTTP/2 connection with GOAWAY"
+	minorBrokenConnection = "a connection that breaks shows as a reset of the request and a GOAWAY"
+	minorEarlyHints       = "an HTTP/2 103 is dropped"
+	minorGzip             = "the gateway asks for gzip and unpacks the answer when the app did not ask"
 )
 
 type knownDifference struct {
@@ -34,13 +34,6 @@ type knownDifference struct {
 }
 
 var knownDifferences = map[string]knownDifference{
-	"h2-cut-body": {faultCutAnswer,
-		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200}half END" [closed@2s] THEN nothing [closed@2s]`},
-	"h2-cut-body-length": {faultCutAnswer,
-		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200 content-length=1000}half END" [closed@2s] THEN nothing [closed@2s]`},
-	"h2-reset-body": {faultCutAnswer,
-		`s1:"{:status=200}half END" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
-
 	"h2-reset": {faultRefusal,
 		`s1:"{:status=503 content-length=0} END-IN-HEADERS" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
 	"h2-refused": {faultRefusal,
@@ -145,4 +138,9 @@ var knownDifferences = map[string]knownDifference{
 
 	"h2-gzip": {minorGzip,
 		`s1:"{:status=200}ok END" [open] THEN s3:"{:status=200 content-length=2}ok END" [open]`},
+
+	"h2-cut-body": {minorBrokenConnection,
+		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200}half RST(INTERNAL_ERROR)" [closed@2s] THEN nothing [closed@2s]`},
+	"h2-cut-body-length": {minorBrokenConnection,
+		`s0:" GOAWAY(NO_ERROR)" s1:"{:status=200 content-length=1000}half RST(INTERNAL_ERROR)" [closed@2s] THEN nothing [closed@2s]`},
 }

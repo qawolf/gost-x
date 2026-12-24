@@ -1035,6 +1035,11 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ro.HTTP.Response.Body = respBody.Content()
 		ro.HTTP.Response.ContentLength = respBody.Length()
 	}
+
+	if err != nil {
+		// Reset the client's stream. A normal return would end it as a complete answer.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // flushWriter flushes the response after each write.

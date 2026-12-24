@@ -54,7 +54,14 @@ func TestH2HandlerRecordsBodyCopyError(t *testing.T) {
 			}
 			req := httptest.NewRequest("GET", "https://example.com/path", nil)
 			req.RequestURI = "/path"
-			h.ServeHTTP(httptest.NewRecorder(), req)
+			func() {
+				defer func() {
+					if aborted := recover() == http.ErrAbortHandler; aborted != tt.cut {
+						t.Errorf("the client's stream was reset: %t, want %t", aborted, tt.cut)
+					}
+				}()
+				h.ServeHTTP(httptest.NewRecorder(), req)
+			}()
 
 			if len(rec.rows) != 1 {
 				t.Fatalf("rows = %d, want 1", len(rec.rows))
